@@ -1,63 +1,129 @@
-# Práctica 2: cámara y captura
+# practica_2_camara
 
-El paquete incluye un lanzador de `usb_cam` y un nodo que guarda una tanda de diez imágenes recibidas consecutivamente. La calibración y la corrección de imágenes quedan pendientes.
+Práctica 2: capturar imágenes de una cámara con ROS 2, calibrarla con
+`camera_calibration` y corregir la distorsión con OpenCV.
 
-En la raíz del repositorio están la [guía de cámara](../../../GUIA_CAMARA.md) y la [guía de calibración](../../../GUIA_CALIBRACION.md). El tablero de referencia está en `recursos/tablero_calibracion.png`.
+## Nodos
 
-## Compilar
+| Nodo / launch | Qué hace |
+| --- | --- |
+| `camara.launch.py` | Lanza `usb_cam` y publica `/camera/image_raw` (por defecto 640×480 en este equipo). |
+| `capturar_imagenes` | Guarda 10 imágenes consecutivas de `/camera/image_raw` en `~/ros_workspace/capturas` (rechaza duplicados exactos). |
+| `tablero_simulado` | Publica en `/simulacion/image_raw` un tablero virtual 9×6 que cambia de pose: permite calibrar **sin cámara**. |
+| `calibracion.launch.py` | Abre `cameracalibrator` de ROS (`board_size`, `square_size`, `image_topic`). |
+| `corregir_imagen` | Lee `ost.yaml`, aplica `cv2.undistort` y publica `/camera/image_corregida`; muestra original \| corregida. |
 
-En el contenedor habitual, con el entorno de ROS cargado:
+```mermaid
+flowchart LR
+    cam["usb_cam<br/>/camera/image_raw"]
+    sim["tablero_simulado<br/>/simulacion/image_raw"]
+    cap["capturar_imagenes"]
+    cal["cameracalibrator"]
+    yaml[("ost.yaml")]
+    cor["corregir_imagen"]
+    out["/camera/image_corregida"]
+
+    cam --> cap
+    cam --> cal
+    sim --> cal
+    cal -- "SAVE" --> yaml
+    yaml --> cor
+    cam --> cor
+    sim --> cor
+    cor --> out
+```
+
+## Cómo probarlo (sin cámara, recomendado para revisar)
+
+La parte A reproduce todo el flujo con el tablero simulado. Solo necesita Docker.
+T1 es PowerShell en la raíz del repo; T2, T3 y T4 se abren con `.\lab.bat terminal`.
+
+```powershell
+# T1 (Windows) - arrancar el entorno y compilar
+.\lab.bat iniciar
+.\lab.bat compilar
+```
+
+Escritorio: <http://localhost:6081/vnc.html?autoconnect=true&password=laboratorio&resize=scale>
+
+```bash
+# T2 - publicar el tablero simulado (dejar abierto)
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source ~/ros_workspace/install/setup.bash
+ros2 run practica_2_camara tablero_simulado
+```
+
+```bash
+# T3 - calibrar: esperar a que CALIBRATE se active, pulsarlo y luego SAVE (no COMMIT)
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source ~/ros_workspace/install/setup.bash
+ros2 launch practica_2_camara calibracion.launch.py board_size:=9x6 square_size:=0.025 image_topic:=/simulacion/image_raw
+```
+
+```bash
+# T4 - extraer el resultado y corregir la imagen simulada
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+source ~/ros_workspace/install/setup.bash
+mkdir -p ~/ros_workspace/calibracion_simulada
+tar -xzf /tmp/calibrationdata.tar.gz -C ~/ros_workspace/calibracion_simulada ost.yaml
+ros2 run practica_2_camara corregir_imagen --ros-args \
+  -p image_topic:=/simulacion/image_raw \
+  -p calibration_file:=/home/laboratorio/ros_workspace/calibracion_simulada/ost.yaml
+```
+
+Resultado esperado: una cámara virtual con `fx = fy = 620`, `cx = 320`, `cy = 240`
+se recupera como `fx ≈ 620,3`, `fy ≈ 620,4`, `cx ≈ 320,1`, `cy ≈ 239,6`.
+
+Prueba automática del mismo flujo (sin interfaz):
 
 ```bash
 cd ~/ros_workspace
-colcon build --symlink-install --packages-select practica_2_camara
-source install/setup.bash
+colcon test --packages-select practica_2_camara && colcon test-result --verbose
 ```
 
-## Publicar imágenes y capturar una tanda
+## Parte B: cámara real (evidencias)
 
-La cámara debe estar disponible y ser accesible dentro del contenedor. En una terminal:
+Esta parte depende de la webcam del portátil conectada a WSL con `usbipd`, así que
+dejamos las evidencias en [`evidencias/`](../../../evidencias). Si quiere repetirla,
+el procedimiento completo está en la [guía archivada](../../../docs/archivo/resumen.md#3-parte-b--cámara-real).
 
-```bash
-source ~/ros_workspace/install/setup.bash
-ros2 launch practica_2_camara camara.launch.py
-```
+| Paso | Evidencia |
+| --- | --- |
+| Calibrador detectando el tablero (6×9 esquinas, en el móvil) | [01-calibrador-detectando-tablero.png](../../../evidencias/camara-real/01-calibrador-detectando-tablero.png) |
+| Barras X / Y / Size / Skew completas y **CALIBRATE** habilitado | [02-calibrate-habilitado.png](../../../evidencias/camara-real/02-calibrate-habilitado.png) |
+| `corregir_imagen`: original (izq.) \| corregida (der.) | [03-original-vs-corregida.png](../../../evidencias/camara-real/03-original-vs-corregida.png) |
+| Parámetros obtenidos (`SAVE`) | [ost.yaml](../../../evidencias/camara-real/ost.yaml) |
 
-El lanzador espera la cámara en `/dev/video0` y solicita MJPEG a 640 × 360 y 30 FPS. Publica en `/camera/image_raw`. Estos valores se pueden cambiar para otra cámara, por ejemplo:
+![Calibrador](../../../evidencias/camara-real/02-calibrate-habilitado.png)
+![Corrección](../../../evidencias/camara-real/03-original-vs-corregida.png)
 
-```bash
-ros2 launch practica_2_camara camara.launch.py video_device:=/dev/video2 image_width:=640 image_height:=480
-```
+### Resultados (webcam, 640×480)
 
-En otra terminal del mismo contenedor:
+| Parámetro | Valor |
+| --- | --- |
+| fx, fy | 641,77 · 636,85 px |
+| cx, cy | 323,59 · 249,12 px |
+| Distorsión (k1, k2, p1, p2, k3) | 0,0494 · −0,1297 · 0,0044 · −0,0028 · 0 |
 
-```bash
-source ~/ros_workspace/install/setup.bash
-ros2 run practica_2_camara capturar_imagenes
-```
+La webcam tiene poca distorsión, por eso la imagen corregida se ve casi igual a la
+original. Con `-p alpha:=1.0` se conserva todo el campo de visión y el efecto se nota
+más en los bordes.
 
-El nodo convierte los diez mensajes recibidos con `cv_bridge` y guarda los PNG en una carpeta nueva dentro de `~/ros_workspace/capturas`. Para usar otro topic o carpeta:
+Este `ost.yaml` es el que usa `corregir_imagen` por defecto
+(`ros_workspace/calibracion/ost.yaml`).
 
-```bash
-ros2 run practica_2_camara capturar_imagenes --ros-args -p image_topic:=/camera/image_raw -p output_dir:=/home/laboratorio/ros_workspace/capturas
-```
+### Evidencias de la simulación
 
-El programa compara los píxeles y cancela la tanda si alguna imagen es exactamente igual a otra. Este criterio no garantiza diferencias visuales apreciables, porque el ruido de la cámara puede cambiar los píxeles de una escena estática: mueve un objeto durante la captura y revisa las imágenes. Son diez mensajes consecutivos **recibidos** por el nodo; ROS podría haber descartado fotogramas antes de recibirlos.
+- [calibrador-tablero-simulado.png](../../../evidencias/simulacion/calibrador-tablero-simulado.png)
+- [ost-simulado.yaml](../../../evidencias/simulacion/ost-simulado.yaml) y la segunda prueba en [prueba-2/](../../../evidencias/simulacion/prueba-2)
 
-## Prueba con Docker Desktop y la cámara integrada en Windows
+## Problemas encontrados
 
-El servicio `desktop` habitual no tiene acceso a la cámara. Para probar sin recrearlo, primero conecta la cámara a WSL con `usbipd` y comprueba que `/dev/video0` existe en `docker-desktop`. Detén cualquier otra prueba que esté utilizando la cámara. Los siguientes comandos se ejecutan en PowerShell desde la raíz del proyecto y usan un contenedor temporal con el workspace montado:
+| Síntoma | Causa | Solución |
+| --- | --- | --- |
+| `cannot open directory /sys/class/video4linux/` | El contenedor `desktop` no ve la cámara | Contenedor temporal con `--device=/dev/video0` |
+| Imagen negra; captura cancelada por imágenes idénticas | La webcam no soporta 640×360 | `image_width:=640 image_height:=480` |
+| El calibrador no detecta el tablero | Inclinado, sin margen blanco, reflejos | De frente, quieto, con borde blanco y brillo moderado |
+| `git status` marca archivos no tocados | Fin de línea CRLF | `git restore <archivo>` |
 
-```powershell
-$workspace = (Resolve-Path .\ros_workspace).Path
-$videoGid = (wsl -d docker-desktop -- stat -c '%g' /dev/video0).Trim()
-docker run --rm -it --name practica-camara --user laboratorio --group-add $videoGid --device=/dev/video0:/dev/video0 --mount "type=bind,source=$workspace,target=/home/laboratorio/ros_workspace" --entrypoint bash mucsi_26_27_desktop_novnc -lc "source /opt/ros/jazzy/setup.bash && source /home/laboratorio/ros_workspace/install/setup.bash && ros2 launch practica_2_camara camara.launch.py"
-```
-
-Deja el publicador abierto y, desde otra ventana de PowerShell, inicia la captura:
-
-```powershell
-docker exec -it -u laboratorio practica-camara bash -lc "source /opt/ros/jazzy/setup.bash && source /home/laboratorio/ros_workspace/install/setup.bash && ros2 run practica_2_camara capturar_imagenes"
-```
-
-Las capturas quedan en `ros_workspace/capturas` en Windows. Pulsa Ctrl+C en la ventana del publicador cuando termines; el contenedor temporal se eliminará, pero las capturas se conservarán en el workspace. Si el dispositivo o el formato cambia, ajusta los argumentos del lanzador.
+Captura, calibración y corrección deben usar **la misma resolución**.
