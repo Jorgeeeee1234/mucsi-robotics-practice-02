@@ -27,7 +27,7 @@ def generate_launch_description() -> LaunchDescription:
         ),
         DeclareLaunchArgument(
             'image_height',
-            default_value='360',
+            default_value='480',
             description='Image height in pixels.',
         ),
         DeclareLaunchArgument(
